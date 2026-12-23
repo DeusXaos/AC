@@ -25,7 +25,15 @@ jobs:
           ref: ${{ inputs.ref }}
           submodules: recursive
 
+      - name: Restore already compiled program
+        id: built
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: C:/FC/install
+          key: astocad-install-${{ inputs.ref }}
+
       - name: Download LibPack (Qt, OCCT, Python and other dependencies)
+        if: steps.built.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -36,11 +44,13 @@ jobs:
           rm -rf libpacktemp libpack.7z
 
       - name: Install CMake
+        if: steps.built.outputs.cache-hit != 'true'
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2.2.0
         with:
           cmake-version: "3.31.6"
 
       - name: Configure
+        if: steps.built.outputs.cache-hit != 'true'
         run: >
           cmake -B C:/FC/build . --preset release
           -DCMAKE_VS_NO_COMPILE_BATCHING=ON
@@ -54,12 +64,22 @@ jobs:
           -DFREECAD_COPY_PLUGINS_BIN_TO_BUILD=ON
 
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+        if: steps.built.outputs.cache-hit != 'true'
 
       - name: Compile
+        if: steps.built.outputs.cache-hit != 'true'
         run: msbuild C:/FC/build/ALL_BUILD.vcxproj /m:4 /p:Configuration=Release /p:TrackFileAccess=false
 
       - name: Install to staging folder
+        if: steps.built.outputs.cache-hit != 'true'
         run: cmake --install C:/FC/build --config Release
+
+      - name: Save compiled program
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: C:/FC/install
+          key: astocad-install-${{ inputs.ref }}
 
       - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
         with:
@@ -79,6 +99,9 @@ jobs:
           set -euo pipefail
           pixi global install "nsis[build=*_log*]"
           export MAKENSIS="$(find "${PIXI_HOME:-$USERPROFILE/.pixi}" -iname makensis.exe | head -n 1)"
+          # The installer script looks for AstoCADcmd.exe, but the build produces FreeCADCmd.exe
+          sed -i 's/AstoCADcmd\.exe/FreeCADCmd.exe/' package/WindowsInstaller/Settings.nsh
+          grep -q 'FreeCADCmd\.exe' package/WindowsInstaller/Settings.nsh
           bash package/libpack-windows/create_bundle.sh
 
       - name: Upload installer
