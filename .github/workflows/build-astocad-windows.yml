@@ -1,0 +1,97 @@
+name: Build AstoCAD for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit, tag or branch of AstoCAD/FreeCAD"
+        default: "8f8f16baf847e9e0ab582f4b034edc55007c1a37"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      LIBPACK_NAME: LibPack-26.3.0-v3.5.7-x64-Release
+      LIBPACK_DIR: C:/FC/libpack/
+    steps:
+      - name: Checkout AstoCAD sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AstoCAD/FreeCAD
+          ref: ${{ inputs.ref }}
+          submodules: recursive
+
+      - name: Download LibPack (Qt, OCCT, Python and other dependencies)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL -o libpack.7z "https://github.com/FreeCAD/FreeCAD-LibPack/releases/download/3.5.7/${LIBPACK_NAME}.7z"
+          7z x libpack.7z -olibpacktemp -y > /dev/null
+          mkdir -p "$LIBPACK_DIR"
+          mv "libpacktemp/${LIBPACK_NAME}"/* "$LIBPACK_DIR"
+          rm -rf libpacktemp libpack.7z
+
+      - name: Install CMake
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2.2.0
+        with:
+          cmake-version: "3.31.6"
+
+      - name: Configure
+        run: >
+          cmake -B C:/FC/build . --preset release
+          -DCMAKE_VS_NO_COMPILE_BATCHING=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX=C:/FC/install
+          -DFREECAD_USE_PCH=OFF
+          -DFREECAD_RELEASE_PDB=OFF
+          -DFREECAD_LIBPACK_DIR="${{ env.LIBPACK_DIR }}"
+          -DFREECAD_COPY_DEPEND_DIRS_TO_BUILD=ON
+          -DFREECAD_COPY_LIBPACK_BIN_TO_BUILD=ON
+          -DFREECAD_COPY_PLUGINS_BIN_TO_BUILD=ON
+
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+
+      - name: Compile
+        run: msbuild C:/FC/build/ALL_BUILD.vcxproj /m:4 /p:Configuration=Release /p:TrackFileAccess=false
+
+      - name: Install to staging folder
+        run: cmake --install C:/FC/build --config Release
+
+      - uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+        with:
+          pixi-version: v0.82.1
+          cache: false
+          run-install: false
+
+      - name: Package EXE installer and portable archive
+        shell: bash
+        env:
+          BUILD_TAG: custom
+          TARGET_ARCH: x86_64
+          STAGING_DIR: C:/FC/install/
+          MAKE_INSTALLER: "true"
+          UPLOAD_RELEASE: "false"
+        run: |
+          set -euo pipefail
+          pixi global install "nsis[build=*_log*]"
+          export MAKENSIS="$(find "${PIXI_HOME:-$USERPROFILE/.pixi}" -iname makensis.exe | head -n 1)"
+          bash package/libpack-windows/create_bundle.sh
+
+      - name: Upload installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstoCAD-installer
+          path: "*-installer.exe"
+          if-no-files-found: error
+
+      - name: Upload portable archive
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstoCAD-portable
+          path: "AstoCAD_*.7z"
+          if-no-files-found: ignore
